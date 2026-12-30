@@ -80,16 +80,21 @@ fn main() {
             return;
         }
         // Off-screen pictures of sample boxes, for the README.
-        if let Some(i) = args.iter().position(|a| a == "--snapshot-boxes") {
+        if let Some(i) = args.iter().position(|a| a == "--snapshot-boxes" || a == "--snapshot-pill") {
+            let pill = args[i] == "--snapshot-pill";
             let dir = std::path::PathBuf::from(args.get(i + 1).cloned().unwrap_or_else(|| ".".into()));
             let demo = std::path::PathBuf::from(args.get(i + 2).cloned().unwrap_or_else(|| ".".into()));
             let _ = OleInitialize(None);
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let mut cfg = config::Config::default();
             cfg.settings.tile_names = false; // names are separate windows
+            if pill {
+                cfg.settings.dock = config::DockSide::Top;
+            }
             if gfx::init(cfg.settings.font, cfg.settings.text_size).is_ok() {
                 app::start_headless(&cfg, config::ThemeMode::Dark);
-                if let Err(e) = boxwin::snapshot_demo(&dir, &demo) {
+                let r = if pill { boxwin::snapshot_pill(&dir, &demo) } else { boxwin::snapshot_demo(&dir, &demo) };
+                if let Err(e) = r {
                     config::log(&format!("box snapshot failed: {e}"));
                 }
             }

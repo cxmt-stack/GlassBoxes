@@ -413,6 +413,149 @@ pub fn create(cfg: &BoxCfg) -> Result<*mut BoxWin> {
     }
 }
 
+/// A soft stand-in for a wallpaper behind the glass: big blurred colour blobs.
+unsafe fn wallpaper(dc: &ID2D1DeviceContext, dark: bool, width: f32, height: f32) {
+    let rgba = crate::theme::rgba;
+    unsafe {
+            let blobs: [(f32, f32, f32, D2D1_COLOR_F); 4] = if dark {
+                [
+                    (0.15, 0.2, 0.55, rgba(0.35, 0.22, 0.85, 0.85)),
+                    (0.85, 0.3, 0.5, rgba(0.10, 0.45, 0.95, 0.75)),
+                    (0.5, 1.0, 0.6, rgba(0.85, 0.25, 0.65, 0.55)),
+                    (0.95, 0.95, 0.4, rgba(0.10, 0.70, 0.75, 0.45)),
+                ]
+            } else {
+                [
+                    (0.15, 0.2, 0.55, rgba(0.62, 0.55, 1.0, 0.85)),
+                    (0.85, 0.3, 0.5, rgba(0.45, 0.75, 1.0, 0.85)),
+                    (0.5, 1.0, 0.6, rgba(1.0, 0.65, 0.85, 0.7)),
+                    (0.95, 0.95, 0.4, rgba(0.55, 0.95, 0.90, 0.6)),
+                ]
+            };
+            for (bx, by, br, c) in blobs {
+                let stops = [
+                    D2D1_GRADIENT_STOP { position: 0.0, color: c },
+                    D2D1_GRADIENT_STOP { position: 1.0, color: with_alpha(c, 0.0) },
+                ];
+                if let Ok(coll) = dc.CreateGradientStopCollection(
+                    &stops,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+                ) {
+                    let r = br * width.max(height);
+                    let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: Vector2 { X: bx * width, Y: by * height },
+                        gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+                        radiusX: r,
+                        radiusY: r,
+                    };
+                    if let Ok(gb) = dc.CreateRadialGradientBrush(&props, None, &coll) {
+                        dc.FillRectangle(&rect(0.0, 0.0, width, height), &gb);
+                    }
+                }
+            }
+    }
+}
+
+/// Draws the Top pill for the README, off-screen: a row of sections with
+/// one box open as a drop-down under its section, in dark and light.
+pub fn snapshot_pill(dir: &std::path::Path, demo: &std::path::Path) -> Result<()> {
+    HEADLESS.with(|h| h.set(true));
+    let sc = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() } as f32 / 96.0;
+    let s = app::settings();
+    let bw = s.dock_width.clamp(crate::dock::MIN_W, crate::dock::MAX_W);
+    let mk = |name: &str, collapsed: bool, color: Option<u32>| BoxCfg {
+        folder: demo.join(name),
+        x: 0,
+        y: 0,
+        w: (bw * sc).round() as i32,
+        h: (250.0 * sc).round() as i32,
+        collapsed,
+        color,
+        docked: true,
+        ..Default::default()
+    };
+    // The first is the open drop-down; the rest stay closed in the pill.
+    let open = create(&mk("Apps", false, None))?;
+    let mut closed = Vec::new();
+    for (n, c) in [("Tools", Some(0x3B82F6)), ("Files", Some(0x22C55E)), ("Games", Some(0xF97316)), ("Web", None)] {
+        closed.push(create(&mk(n, true, c))?);
+    }
+    let until = Instant::now() + std::time::Duration::from_millis(3500);
+    unsafe {
+        let mut msg = MSG::default();
+        while Instant::now() < until {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    let (sw, sh) = unsafe { (*closed[0]).size_dip() };
+    let (ow, oh) = unsafe { (*open).size_dip() };
+    let pad = (sh * 0.3).round();
+    let n = closed.len() + 1;
+    let pill_w = pad * 2.0 + sw * n as f32;
+    let width = pill_w.max(ow) + 120.0;
+    let px0 = ((width - pill_w) * 0.5).round();
+    let py0 = 28.0;
+    // The open box drops down under the middle section.
+    let mid = n / 2;
+    let slot_x = px0 + pad + sw * mid as f32;
+    let ox = (slot_x + sw * 0.5 - ow * 0.5).clamp(24.0, width - ow - 24.0);
+    let oy = py0 + sh + crate::dock::GAP;
+    let height = oy + oh + 36.0;
+    for (mode, tag) in [(crate::config::ThemeMode::Dark, "dark"), (crate::config::ThemeMode::Light, "light")] {
+        let pal = crate::theme::palette(mode, &s);
+        let dark = tag == "dark";
+        let rgba = crate::theme::rgba;
+        let back = if dark { rgba(0.07, 0.08, 0.14, 1.0) } else { rgba(0.80, 0.85, 0.94, 1.0) };
+        let file = dir.join(format!("pill-{tag}.bmp"));
+        crate::settings::offscreen(&file, width, height, back, |dc| unsafe {
+            wallpaper(dc, dark, width, height);
+            let br = &gfx().brush;
+            // The pill itself, drawn as the dock draws it.
+            let rad = crate::dock::radius(pill_w, sh, 1.0);
+            br.SetColor(&pal.tint);
+            dc.FillRoundedRectangle(&rrect(px0, py0, pill_w, sh, rad), br);
+            br.SetColor(&pal.border);
+            dc.DrawRoundedRectangle(&rrect(px0 + 0.5, py0 + 0.5, pill_w - 1.0, sh - 1.0, (rad - 0.5).max(0.0)), br, 1.0, None);
+            // The open box's section: lit, with a dot.
+            let hr = (rad - 5.0).clamp(3.0, (sh - 10.0) * 0.5);
+            br.SetColor(&pal.selected);
+            dc.FillRoundedRectangle(&rrect(slot_x + 3.0, py0 + 5.0, sw - 6.0, sh - 10.0, hr), br);
+            br.SetColor(&with_alpha(pal.title, 0.8));
+            dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: slot_x + sw * 0.5, Y: py0 + sh * 0.5 }, radiusX: 2.5, radiusY: 2.5 }, br);
+            for (i, &b) in closed.iter().enumerate() {
+                let slot = if i < mid { i } else { i + 1 };
+                let x = px0 + pad + sw * slot as f32;
+                // A hairline between sections.
+                if slot > 0 {
+                    br.SetColor(&with_alpha(pal.sep, pal.sep.a * 1.4));
+                    dc.FillRectangle(&rect(x, py0 + sh * 0.28, 1.0, sh * 0.44), br);
+                }
+                dc.SetTransform(&windows_numerics::Matrix3x2::translation(x, py0));
+                (*b).draw(dc, &pal, &s);
+                dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+            }
+            dc.SetTransform(&windows_numerics::Matrix3x2::translation(ox, oy));
+            (*open).draw(dc, &pal, &s);
+            dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+        })?;
+    }
+    unsafe {
+        let _ = DestroyWindow((*open).hwnd);
+        for b in closed {
+            let _ = DestroyWindow((*b).hwnd);
+        }
+    }
+    Ok(())
+}
+
 /// Draws sample boxes for the README, off-screen: a few open boxes and a
 /// row of tiles over a soft wallpaper, in dark and light, to BMP files.
 /// `demo` holds one folder per box. Nothing is shown on screen.
@@ -487,47 +630,7 @@ pub fn snapshot_demo(dir: &std::path::Path, demo: &std::path::Path) -> Result<()
         let back = if dark { rgba(0.07, 0.08, 0.14, 1.0) } else { rgba(0.80, 0.85, 0.94, 1.0) };
         let file = dir.join(format!("boxes-{tag}.bmp"));
         crate::settings::offscreen(&file, width, height, back, |dc| unsafe {
-            // A soft wallpaper: big blurred colour blobs.
-            let blobs: [(f32, f32, f32, D2D1_COLOR_F); 4] = if dark {
-                [
-                    (0.15, 0.2, 0.55, rgba(0.35, 0.22, 0.85, 0.85)),
-                    (0.85, 0.3, 0.5, rgba(0.10, 0.45, 0.95, 0.75)),
-                    (0.5, 1.0, 0.6, rgba(0.85, 0.25, 0.65, 0.55)),
-                    (0.95, 0.95, 0.4, rgba(0.10, 0.70, 0.75, 0.45)),
-                ]
-            } else {
-                [
-                    (0.15, 0.2, 0.55, rgba(0.62, 0.55, 1.0, 0.85)),
-                    (0.85, 0.3, 0.5, rgba(0.45, 0.75, 1.0, 0.85)),
-                    (0.5, 1.0, 0.6, rgba(1.0, 0.65, 0.85, 0.7)),
-                    (0.95, 0.95, 0.4, rgba(0.55, 0.95, 0.90, 0.6)),
-                ]
-            };
-            for (bx, by, br, c) in blobs {
-                let stops = [
-                    D2D1_GRADIENT_STOP { position: 0.0, color: c },
-                    D2D1_GRADIENT_STOP { position: 1.0, color: with_alpha(c, 0.0) },
-                ];
-                if let Ok(coll) = dc.CreateGradientStopCollection(
-                    &stops,
-                    D2D1_COLOR_SPACE_SRGB,
-                    D2D1_COLOR_SPACE_SRGB,
-                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
-                    D2D1_EXTEND_MODE_CLAMP,
-                    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
-                ) {
-                    let r = br * width.max(height);
-                    let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                        center: Vector2 { X: bx * width, Y: by * height },
-                        gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
-                        radiusX: r,
-                        radiusY: r,
-                    };
-                    if let Ok(gb) = dc.CreateRadialGradientBrush(&props, None, &coll) {
-                        dc.FillRectangle(&rect(0.0, 0.0, width, height), &gb);
-                    }
-                }
-            }
+            wallpaper(dc, dark, width, height);
             for &(b, x, y) in &places {
                 dc.SetTransform(&windows_numerics::Matrix3x2::translation(x, y));
                 (*b).draw(dc, &pal, &s);

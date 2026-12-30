@@ -17,6 +17,10 @@ screen. No browser engine, one small exe, low memory use.
 
 ## Screenshots
 
+| Top pill | Top pill (light) |
+|---|---|
+| ![The Top pill with one box open as a drop-down](docs/screenshots/pill-dark.png) | ![The Top pill in the light theme](docs/screenshots/pill-light.png) |
+
 | Light theme | Glass menus |
 |---|---|
 | ![Boxes in the light theme](docs/screenshots/boxes-light.png) | ![The box, file and tray menus](docs/screenshots/menu-dark.png) |
@@ -144,8 +148,9 @@ with its version details, by `build.rs`. To check the settings layout without
 opening windows, run `glassboxes.exe --snapshot <folder>`: it draws each page
 and the menus, in dark and light, to BMP files. `glassboxes.exe
 --snapshot-boxes <folder> <demo>` draws sample boxes the same way, from the
-folders `Apps`, `Tools`, `Files` and `Games` inside `<demo>`; that's how the
-screenshots above are made.
+folders `Apps`, `Tools`, `Files` and `Games` inside `<demo>`, and
+`--snapshot-pill <folder> <demo>` draws the Top pill (it also uses a `Web`
+folder); that's how the screenshots above are made.
 
 ### Source
 
