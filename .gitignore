@@ -1,0 +1,4 @@
+/target
+# The built program and release zips go in a GitHub release, not in the repository.
+/GlassBoxes.exe
+/dist
