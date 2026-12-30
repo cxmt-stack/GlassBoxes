@@ -310,7 +310,13 @@ fn on_screen(cfg: &BoxCfg) -> RECT {
     }
 }
 
+thread_local! {
+    /// Making boxes for an off-screen picture: their windows stay hidden.
+    static HEADLESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub fn create(cfg: &BoxCfg) -> Result<*mut BoxWin> {
+    let headless = HEADLESS.with(|h| h.get());
     register_class();
     let r = on_screen(cfg);
     let s = app::settings();
@@ -379,13 +385,15 @@ pub fn create(cfg: &BoxCfg) -> Result<*mut BoxWin> {
             shaped: std::cell::Cell::new(false),
             dock_target: None,
             dock_cur: (0.0, 0.0, 0.0),
-            _watcher: Watcher::start(hwnd, &cfg.folder),
+            _watcher: if headless { None } else { Watcher::start(hwnd, &cfg.folder) },
         });
         let ptr = Box::into_raw(bx);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
 
-        let dt = DropTarget::create(hwnd, cfg.folder.clone());
-        let _ = RegisterDragDrop(hwnd, &dt);
+        if !headless {
+            let dt = DropTarget::create(hwnd, cfg.folder.clone());
+            let _ = RegisterDragDrop(hwnd, &dt);
+        }
 
         (*ptr).update_glass();
         if cfg.collapsed {
@@ -397,10 +405,142 @@ pub fn create(cfg: &BoxCfg) -> Result<*mut BoxWin> {
         }
         (*ptr).refresh();
         (*ptr).render();
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if !headless {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
         Ok(ptr)
     }
+}
+
+/// Draws sample boxes for the README, off-screen: a few open boxes and a
+/// row of tiles over a soft wallpaper, in dark and light, to BMP files.
+/// `demo` holds one folder per box. Nothing is shown on screen.
+pub fn snapshot_demo(dir: &std::path::Path, demo: &std::path::Path) -> Result<()> {
+    HEADLESS.with(|h| h.set(true));
+    let sc = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() } as f32 / 96.0;
+    let px = |v: f32| (v * sc).round() as i32;
+    let cfg = |name: &str, w: f32, h: f32, collapsed: bool, color: Option<u32>| BoxCfg {
+        folder: demo.join(name),
+        x: 0,
+        y: 0,
+        w: px(w),
+        h: px(h),
+        collapsed,
+        color,
+        ..Default::default()
+    };
+    // Open boxes, then tiles.
+    let open = [("Apps", 360.0, 250.0, None), ("Tools", 300.0, 250.0, Some(0x3B82F6)), ("Files", 300.0, 250.0, Some(0x22C55E))];
+    let mut wins = Vec::new();
+    for (n, w, h, c) in open {
+        wins.push((create(&cfg(n, w, h, false, c))?, false));
+    }
+    for (n, c) in [("Apps", None), ("Tools", Some(0x3B82F6)), ("Files", Some(0x22C55E)), ("Games", Some(0xF97316))] {
+        wins.push((create(&cfg(n, 300.0, 300.0, true, c))?, true));
+    }
+    // Let icons load and animations settle.
+    let until = Instant::now() + std::time::Duration::from_millis(3500);
+    unsafe {
+        let mut msg = MSG::default();
+        while Instant::now() < until {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    let s = app::settings();
+    let (gap, pad) = (24.0, 40.0);
+    // Lay out: open boxes in a row, tiles in a row under them.
+    let mut x = pad;
+    let mut places = Vec::new();
+    let mut row_h: f32 = 0.0;
+    for &(b, tile) in &wins {
+        if tile {
+            continue;
+        }
+        let (w, h) = unsafe { (*b).size_dip() };
+        places.push((b, x, pad));
+        x += w + gap;
+        row_h = row_h.max(h);
+    }
+    let width = x - gap + pad;
+    let mut tx = pad;
+    let ty = pad + row_h + gap + 8.0;
+    let mut tile_h: f32 = 0.0;
+    for &(b, tile) in &wins {
+        if !tile {
+            continue;
+        }
+        let (w, h) = unsafe { (*b).size_dip() };
+        places.push((b, tx, ty));
+        tx += w + gap * 0.75;
+        tile_h = tile_h.max(h);
+    }
+    let height = ty + tile_h + pad;
+    for (mode, tag) in [(crate::config::ThemeMode::Dark, "dark"), (crate::config::ThemeMode::Light, "light")] {
+        let pal = crate::theme::palette(mode, &s);
+        let dark = tag == "dark";
+        let rgba = crate::theme::rgba;
+        let back = if dark { rgba(0.07, 0.08, 0.14, 1.0) } else { rgba(0.80, 0.85, 0.94, 1.0) };
+        let file = dir.join(format!("boxes-{tag}.bmp"));
+        crate::settings::offscreen(&file, width, height, back, |dc| unsafe {
+            // A soft wallpaper: big blurred colour blobs.
+            let blobs: [(f32, f32, f32, D2D1_COLOR_F); 4] = if dark {
+                [
+                    (0.15, 0.2, 0.55, rgba(0.35, 0.22, 0.85, 0.85)),
+                    (0.85, 0.3, 0.5, rgba(0.10, 0.45, 0.95, 0.75)),
+                    (0.5, 1.0, 0.6, rgba(0.85, 0.25, 0.65, 0.55)),
+                    (0.95, 0.95, 0.4, rgba(0.10, 0.70, 0.75, 0.45)),
+                ]
+            } else {
+                [
+                    (0.15, 0.2, 0.55, rgba(0.62, 0.55, 1.0, 0.85)),
+                    (0.85, 0.3, 0.5, rgba(0.45, 0.75, 1.0, 0.85)),
+                    (0.5, 1.0, 0.6, rgba(1.0, 0.65, 0.85, 0.7)),
+                    (0.95, 0.95, 0.4, rgba(0.55, 0.95, 0.90, 0.6)),
+                ]
+            };
+            for (bx, by, br, c) in blobs {
+                let stops = [
+                    D2D1_GRADIENT_STOP { position: 0.0, color: c },
+                    D2D1_GRADIENT_STOP { position: 1.0, color: with_alpha(c, 0.0) },
+                ];
+                if let Ok(coll) = dc.CreateGradientStopCollection(
+                    &stops,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+                ) {
+                    let r = br * width.max(height);
+                    let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                        center: Vector2 { X: bx * width, Y: by * height },
+                        gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+                        radiusX: r,
+                        radiusY: r,
+                    };
+                    if let Ok(gb) = dc.CreateRadialGradientBrush(&props, None, &coll) {
+                        dc.FillRectangle(&rect(0.0, 0.0, width, height), &gb);
+                    }
+                }
+            }
+            for &(b, x, y) in &places {
+                dc.SetTransform(&windows_numerics::Matrix3x2::translation(x, y));
+                (*b).draw(dc, &pal, &s);
+            }
+            dc.SetTransform(&windows_numerics::Matrix3x2::identity());
+        })?;
+    }
+    for (b, _) in wins {
+        unsafe {
+            let _ = DestroyWindow((*b).hwnd);
+        }
+    }
+    Ok(())
 }
 
 unsafe fn get(hwnd: HWND) -> Option<&'static mut BoxWin> {

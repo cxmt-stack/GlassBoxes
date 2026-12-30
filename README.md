@@ -13,6 +13,25 @@ It is a native Windows app written in Rust: plain Win32 windows, DWM for the
 blur, Direct2D and DirectWrite for drawing, DirectComposition to put it on
 screen. No browser engine, one small exe, low memory use.
 
+![GlassBoxes: open boxes and closed tiles on the desktop](docs/screenshots/boxes-dark.png)
+
+## Screenshots
+
+| Light theme | Glass menus |
+|---|---|
+| ![Boxes in the light theme](docs/screenshots/boxes-light.png) | ![The box, file and tray menus](docs/screenshots/menu-dark.png) |
+
+| Settings: Look | Settings: Look (light) |
+|---|---|
+| ![Settings, Look page](docs/screenshots/settings-look-dark.png) | ![Settings, Look page in the light theme](docs/screenshots/settings-look-light.png) |
+
+| Settings: Desktop | Settings: About |
+|---|---|
+| ![Settings, Desktop page with the dock options](docs/screenshots/settings-desktop-dark.png) | ![Settings, About page](docs/screenshots/settings-about-dark.png) |
+
+The pictures are drawn by GlassBoxes itself, off-screen, with sample apps
+(see [Build](#build)); on your desktop the glass blurs your own wallpaper.
+
 ## Requirements
 
 - Windows 11, 64-bit (x64). It's made and tested on Windows 11; Windows 10
@@ -123,7 +142,10 @@ The exe is `target\release\glassboxes.exe`. The icon is drawn by
 `python assets/make_icon.py` (`assets/glassboxes.ico`) and built into the exe,
 with its version details, by `build.rs`. To check the settings layout without
 opening windows, run `glassboxes.exe --snapshot <folder>`: it draws each page
-and the menus, in dark and light, to BMP files.
+and the menus, in dark and light, to BMP files. `glassboxes.exe
+--snapshot-boxes <folder> <demo>` draws sample boxes the same way, from the
+folders `Apps`, `Tools`, `Files` and `Games` inside `<demo>`; that's how the
+screenshots above are made.
 
 ### Source
 
